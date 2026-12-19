@@ -118,7 +118,7 @@ h1{margin:0;font-family:var(--display);font-weight:700;font-size:clamp(32px,3.6v
 #or-q:focus{border-color:var(--ink)}
 [hidden]{display:none!important}
 
-.lbl{position:absolute;left:0;top:0;display:inline-flex;align-items:center;gap:6px;max-width:190px;padding:1px 10px 1px 7px;
+.lbl{position:absolute;left:0;top:0;display:inline-flex;align-items:center;gap:6px;max-width:230px;padding:1px 10px 1px 7px;
   background:rgba(255,247,232,.93);border:1.5px solid var(--ink);border-radius:999px;font-family:var(--body);font-size:14px;font-weight:700;
   white-space:nowrap;pointer-events:auto;opacity:1;transition:opacity .25s,background .15s;will-change:transform}
 .lbl::before{content:"";position:absolute;inset:-9px -4px}
@@ -138,6 +138,9 @@ body.editing .hintbar{opacity:0}
   body.editing #oracle{display:none}
   body.editing .realms{max-width:calc(100vw - 390px)}
 }
+#empty{position:fixed;z-index:5;left:50%;top:58%;transform:translate(-50%,-50%);width:min(360px,calc(100vw - 32px));padding:18px;text-align:center}
+#empty h2{margin:0 0 6px;font-size:22px}#empty p{margin:0 0 14px}
+#empty[hidden]{display:none}
 @media (max-width:640px){
   .hud-top{padding:10px 10px 0;flex-wrap:wrap;gap:8px}
   .brand{flex:1}
@@ -229,6 +232,7 @@ body.editing .hintbar{opacity:0}
   </form>
 </section>
 
+<section class="panel" id="empty" hidden><h2>Your grove is empty</h2><p>Plant a first note and it will appear as a crystal beside the pavilion.</p><button class="btn primary" id="empty-new" type="button">Plant a note</button></section>
 <p class="hintbar needs-ready" id="hintbar">Drag to orbit · scroll to zoom · click a crystal to open it · N new note · / search</p>
 
 <div id="loader"><p id="loader-text">Lighting the lanterns…</p></div>
@@ -715,7 +719,7 @@ function updateDim() {
     const op = o.gone ? .1 : o.dim ? .22 : 1;
     if (o.mat.transparent !== (op < 1)) { o.mat.transparent = op < 1; o.mat.needsUpdate = true; } o.mat.opacity = op; o.mat.depthWrite = op === 1; o.outline.material = op < 1 ? inkDim : inkMat; o.halo.visible = op === 1; }
 }
-function updateStats() { const n = notes.length, t = graph.edges.length; $('#stats').textContent = n + (n === 1 ? ' note · ' : ' notes · ') + t + (t === 1 ? ' thread' : ' threads'); }
+function updateStats() { const e = document.getElementById('empty'); if (e) e.hidden = notes.length > 0 || document.body.classList.contains('loading'); const n = notes.length, t = graph.edges.length; $('#stats').textContent = n + (n === 1 ? ' note · ' : ' notes · ') + t + (t === 1 ? ' thread' : ' threads'); }
 
 /* ───────────── camera ───────────── */
 const HOME_T = new THREE.Vector3(0, 3.0, 0);
@@ -778,9 +782,14 @@ paintSound();
 const LS_KEY = 'lantern-study.notes.v1';
 const store = { mode: 'pending', db: null, path: '', own: false, confirmed: false, unsynced: false, remoteOwn: false };
 const writers = new Map(), deleted = new Set();
+// ids edited while the collection was not reachable; kept on this device until they reach the db
+const PENDING_KEY = 'lantern-study.pending.v1', META = '_lantern';
+const dirty = new Set();
+function savePending() { try { localStorage.setItem(PENDING_KEY, JSON.stringify({ ids: [...dirty], del: [...deleted].filter(id => dirty.has(id)) })); } catch (e) {} }
+(() => { try { const p = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); if (p && Array.isArray(p.ids)) { p.ids.forEach(id => dirty.add(String(id))); (p.del || []).forEach(id => deleted.add(String(id))); } } catch (e) {} })();
 const saveEl = $('#ed-save');
 function setSave(s) { saveEl.textContent = s; }
-function lsLoad() { try { const a = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (Array.isArray(a)) { const l = a.map(cleanNote).filter(Boolean); if (l.length) return l; } } catch (e) {} return null; }
+function lsLoad() { try { const a = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (Array.isArray(a)) return a.map(cleanNote).filter(Boolean); } catch (e) {} return null; }
 function lsSave() { try { localStorage.setItem(LS_KEY, JSON.stringify(notes)); return true; } catch (e) { return false; } }
 function paintOwn() { $('#sample-line').hidden = store.own; }
 const dbLive = () => store.mode === 'db' && store.confirmed;
@@ -789,12 +798,20 @@ async function flushWrite(id) {
   const w = writers.get(id); if (!w) return; w.timer = null;
   if (w.busy) { w.again = true; return; }
   w.busy = true; const n = byId(id);
-  try { const ref = store.db.doc(store.path + '/' + id); if (n) await ref.set({ id: n.id, title: n.title, realm: n.realm, body: n.body, t: n.t }); else await ref.delete(); if (writers.size <= 1) setSave('Saved to your grove'); }
-  catch (e) { setSave('Could not save just now'); }
+  try {
+    const ref = store.db.doc(store.path + '/' + id);
+    if (id === META) await ref.set({ kind: 'lantern-study', started: true }); else if (n) await ref.set({ id: n.id, title: n.title, realm: n.realm, body: n.body, t: n.t }); else await ref.delete();
+    w.fails = 0; if (dirty.delete(id)) savePending();
+    if (![...writers.entries()].some(([k, x]) => k !== id && (x.timer || x.busy || x.fails))) setSave('Saved to your grove');
+  } catch (e) {
+    w.fails = (w.fails || 0) + 1; dirty.add(id); savePending(); lsSave();
+    setSave('Could not save just now. Trying again…');
+    if (!w.timer) w.timer = setTimeout(() => flushWrite(id), Math.min(60000, 1500 * Math.pow(2, w.fails)));
+  }
   w.busy = false;
   if (w.again) { w.again = false; flushWrite(id); } else if (!w.timer) writers.delete(id);
 }
-function writeAll() { notes.forEach((n, i) => queueWrite(n.id, 80 + i * 45)); }
+function writeAll() { queueWrite(META, 40); notes.forEach((n, i) => queueWrite(n.id, 80 + i * 45)); }
 // every edit funnels through here
 function persist(ids, removedIds) {
   const first = !store.own; store.own = true; paintOwn();
@@ -803,8 +820,10 @@ function persist(ids, removedIds) {
     setSave('Saving…');
     if (first || store.unsynced || store.needAll) { store.unsynced = false; store.needAll = false; store.remoteOwn = true; writeAll(); } else (ids || []).forEach(id => queueWrite(id));
     (removedIds || []).forEach(id => queueWrite(id, 50));
+    lsSave();
   } else {
     if (store.mode !== 'local') store.unsynced = true;
+    (ids || []).forEach(id => dirty.add(id)); (removedIds || []).forEach(id => dirty.add(id)); savePending();
     setSave(lsSave() ? 'Saved on this device' : 'Kept for this visit only');
   }
 }
@@ -812,7 +831,17 @@ function adoptRemote(docs) {
   const wholesale = !store.remoteOwn;
   store.remoteOwn = true; store.own = true; store.unsynced = false; paintOwn();
   if (wholesale) {
-    notes = docs.sort((a, b) => a.t - b.t); computeGraph(); layoutAll(); syncWorld(true);
+    const local = new Map(notes.map(n => [n.id, n])), remote = new Set(docs.map(d => d.id)), ups = [];
+    notes = docs.sort((a, b) => a.t - b.t);
+    for (const id of dirty) {
+      if (deleted.has(id) || !local.has(id)) { if (remote.has(id)) { notes = notes.filter(n => n.id !== id); deleted.add(id); ups.push(id); } else dirty.delete(id); continue; }
+      const l = local.get(id), i = notes.findIndex(n => n.id === id);
+      if (i >= 0) notes[i] = l; else { if (byTitle(l.title)) l.title = uniqueTitle(l.title); notes.push(l); }
+      ups.push(id);
+    }
+    savePending(); ups.forEach((id, i) => queueWrite(id, 60 + i * 45));
+    if (ups.length) { setSave('Saving…'); lsSave(); }
+    computeGraph(); layoutAll(); syncWorld(true);
     if (selId && !byId(selId)) closeEditor(true); else if (selId) fillEditor(byId(selId));
     return;
   }
@@ -837,12 +866,13 @@ async function initStore() {
     store.db = db; store.path = 'data/users/' + uid; store.mode = 'db';
     db.collection(store.path).onSnapshot(snap => {
       try {
-        const docs = []; (snap.docs || []).forEach(d => { if (d.exists === false) return; const data = typeof d.data === 'function' ? d.data() : null; if (data) { const n = cleanNote(Object.assign({}, data, { id: data.id != null ? data.id : d.id })); if (n) docs.push(n); } });
+        const docs = []; let hasMeta = false;
+        (snap.docs || []).forEach(d => { if (d.exists === false) return; const data = typeof d.data === 'function' ? d.data() : null; if (!data) return; const id = data.id != null ? data.id : d.id; if (id === META || d.id === META) { hasMeta = true; return; } const n = cleanNote(Object.assign({}, data, { id })); if (n) docs.push(n); });
         const fromCache = !!(snap.metadata && snap.metadata.fromCache);
-        if (docs.length) { store.confirmed = true; adoptRemote(docs); }
+        if (docs.length || (hasMeta && !fromCache)) { store.confirmed = true; adoptRemote(docs); }
         else if (!fromCache) {
           store.confirmed = true;
-          if (store.unsynced) { store.unsynced = false; store.remoteOwn = true; setSave('Saving…'); writeAll(); }
+          if (store.unsynced || (store.own && dirty.size)) { store.unsynced = false; store.remoteOwn = true; setSave('Saving…'); writeAll(); }
           else if (store.remoteOwn && !writers.size && notes.length) { notes = []; syncWorld(); closeEditor(true); }
           else if (!store.remoteOwn) store.needAll = true;
         }
@@ -850,7 +880,6 @@ async function initStore() {
     }, () => { if (!store.confirmed) { store.mode = 'local'; if (store.unsynced) lsSave(); } });
   } catch (e) { store.mode = 'local'; if (store.unsynced) lsSave(); }
 }
-
 /* ───────────── editor ───────────── */
 const editor = $('#editor'), edTitle = $('#ed-title'), edBody = $('#ed-body'), edHint = $('#ed-hint'), edDel = $('#ed-del');
 const edRealms = $('#ed-realms');
@@ -926,6 +955,7 @@ function createNote(title, realm, body, quiet) {
   const n = { id: 'n' + Date.now().toString(36) + Math.floor(Math.random() * 1679616).toString(36), title: t, realm: REALMS[realm] ? realm : 'idea', body: String(body || ''), t: Date.now() };
   notes.push(n); syncWorld(); persist([n.id]); if (!quiet) chime('make'); return n;
 }
+document.getElementById('empty-new').addEventListener('click', () => newNote());
 function newNote() {
   const cur = byId(selId); const realm = cur ? cur.realm : (RK.find(k => !hiddenRealms.has(k)) || 'idea');
   const n = createNote('Untitled note', realm, '', false); select(n.id, { sound: false });
@@ -988,7 +1018,7 @@ const tools = [
       if ((graph.out.get(a.id) || []).includes(b.id)) return { ok: true, already_linked: true };
       a.body = a.body + (a.body.trim() ? '\n' : '') + '[[' + b.title + ']]'; a.t = Date.now(); syncWorld(); persist([a.id]); if (selId === a.id) fillEditor(a); else if (selId) renderLinkChips(); orLogLine('Linked ' + a.title + ' to ' + b.title); return { ok: true }; } },
   { name: 'create_note', description: 'Create a new note.', inputSchema: { type: 'object', properties: { title: { type: 'string' }, realm: { type: 'string', enum: RK }, body: { type: 'string' } }, required: ['title', 'realm', 'body'] },
-    execute(input) { const t = String(input && input.title || '').trim(); if (!t) throw new Error('A title is needed.'); if (byTitle(t)) throw new Error('A note with that title already exists.'); const n = createNote(t, input.realm, String(input.body || '').slice(0, 4000), true); orLogLine('Created ' + n.title); return { ok: true, title: n.title, realm: n.realm }; } }
+    execute(input) { const t = String(input && input.title || '').replace(/[\[\]]/g, '').trim().slice(0, 80).trim(); if (!t) throw new Error('A title is needed.'); if (byTitle(t)) throw new Error('A note with that title already exists.'); const n = createNote(t, input.realm, String(input.body || '').slice(0, 4000), true); orLogLine('Created ' + n.title); return { ok: true, title: n.title, realm: n.realm }; } }
 ];
 async function ask(q) {
   q = String(q || '').trim(); if (!q || !sample || asking) return;
@@ -1066,7 +1096,7 @@ function updateLabels() {
     if (ok) placed.push([x - 55, y - 2, x + 55, y + 26]); }
   for (const it of items) {
     const o = it.o; let show = it.ok;
-    const w = Math.min(o.lw, W <= 640 ? 150 : 190); if (it.ok) it.x = Math.min(W - w / 2 - 6, Math.max(w / 2 + 6, it.x)); const r = [it.x - w / 2 - 5, it.y - 3, it.x + w / 2 + 5, it.y + 27];
+    const w = Math.min(o.lw, W <= 640 ? 150 : 230); if (it.ok) it.x = Math.min(W - w / 2 - 6, Math.max(w / 2 + 6, it.x)); const r = [it.x - w / 2 - 5, it.y - 3, it.x + w / 2 + 5, it.y + 27];
     if (show && it.pri < 5) for (const p of placed) if (r[0] < p[2] && r[2] > p[0] && r[1] < p[3] && r[3] > p[1]) { show = false; break; }
     if (show) placed.push(r);
     o.label.style.transform = 'translate3d(' + it.x.toFixed(1) + 'px,' + it.y.toFixed(1) + 'px,0) translateX(-50%)';
@@ -1139,7 +1169,7 @@ function frame() {
 
   renderer.render(scene, camera);
   updateLabels();
-  if (firstFrame) { firstFrame = false; document.body.classList.remove('loading'); const l = $('#loader'); l.classList.add('gone'); setTimeout(() => l.remove(), reduced ? 0 : 900); }
+  if (firstFrame) { firstFrame = false; document.body.classList.remove('loading'); updateStats(); const l = $('#loader'); l.classList.add('gone'); setTimeout(() => l.remove(), reduced ? 0 : 900); }
 }
 function layoutHud() { const r = document.querySelector('.hud-top').getBoundingClientRect(); document.documentElement.style.setProperty('--search-top', Math.round(r.bottom + 8) + 'px'); const rl = $('#realms'); if (W > 640) rl.style.top = Math.round(document.querySelector('.brand').getBoundingClientRect().bottom + 8) + 'px'; else rl.style.top = ''; }
 window.addEventListener('resize', () => {
@@ -1151,6 +1181,13 @@ window.addEventListener('resize', () => {
 });
 
 /* ───────────── start ───────────── */
+function flushNow() {
+  if (renameFrom != null) commitRename();
+  for (const [id, w] of writers) if (w.timer && !w.fails) { clearTimeout(w.timer); w.timer = null; flushWrite(id); }
+  if (store.own) lsSave();
+}
+window.addEventListener('pagehide', flushNow);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNow(); });
 const mine = lsLoad();
 notes = mine || SAMPLE.map(n => Object.assign({}, n));
 store.own = !!mine; paintOwn();

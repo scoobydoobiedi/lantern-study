@@ -22,3 +22,6 @@ Source: index.html + thumb.png in this folder. Brief used for all candidates: ar
 
 ## Not verified
 db, user and sample were tested only against mocks; first real run is on claude.ai.
+
+## Refinement pass (2026-12-19)
+Ported the storage fixes proven in Canopy lab (same app layer): edits made before the first db answer or during a db timeout are kept on the device and merged next visit; failed writes retry with backoff and say so; renames and pending writes flush when the tab hides or closes; deleting every note keeps the grove empty instead of bringing the sample back (marker doc in db); the oracle's duplicate-title check uses the cleaned title. Added an empty-grove panel with a Plant a note button, and wider labels on desktop. All earlier data repros re-run green, plus new tests for retry and the empty grove.
