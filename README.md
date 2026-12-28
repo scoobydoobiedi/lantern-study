@@ -15,7 +15,7 @@ A 3D second brain on a floating sky island at golden hour. Each note is a gem cr
 - Keyboard: `N` new note, `/` search, `Esc` close. Reduced motion supported. Works on phones (the editor becomes a bottom sheet).
 
 ## How it's built
-One HTML file, no build step. Three.js r147 (UMD from jsDelivr) with toon materials on a three-step gradient ramp, inverted-hull ink outlines, a shader sky dome, fog and shadows. Notes are placed by a seeded force-directed layout clustered by realm.
+One HTML file plus a copy of Three.js r147 in `vendor/` (MIT, unchanged from the npm package), no build step. It has toon materials on a three-step gradient ramp, inverted-hull ink outlines, a shader sky dome, fog and shadows. Notes are placed by a seeded force-directed layout clustered by realm.
 
 The art direction is original: stylised, low-poly and cel-shaded, with no assets from any existing game.
 
