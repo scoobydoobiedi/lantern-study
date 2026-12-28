@@ -1,0 +1,7 @@
+# Secrets: real keys never go in git
+.env
+.env.*
+!.env.example
+
+# Mac clutter
+.DS_Store
